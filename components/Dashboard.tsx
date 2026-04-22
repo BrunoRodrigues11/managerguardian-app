@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api';
 import { Maintenance, MaintenanceStatus, EquipmentType, Company, Technician, Visit, MaintenanceType, ManufacturingUnit, User } from '../types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area } from 'recharts';
-import { CheckCircle, Clock, Package, Activity, TrendingUp, AlertTriangle, Timer, Calendar, User as UserIcon, Briefcase, ChevronRight, Building2 } from 'lucide-react';
+import { CheckCircle, Clock, Package, Activity, TrendingUp, AlertTriangle, Timer, Calendar, User as UserIcon, Briefcase, ChevronRight, Building2, Loader2 } from 'lucide-react';
 import { differenceInDays, parseISO, format, subMonths, isWithinInterval, startOfMonth, endOfMonth } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
+import { toast } from 'sonner';
 
 const COLORS = ['#3B82F6', '#F59E0B', '#10B981', '#6366F1'];
 
@@ -21,19 +22,51 @@ const Dashboard: React.FC<DashboardProps> = ({ isDark, currentUser }) => {
   const [technicians, setTechnicians] = useState<Technician[]>([]);
   const [units, setUnits] = useState<ManufacturingUnit[]>([]);
   const [unitFilter, setUnitFilter] = useState('');
+  
+  const [loading, setLoading] = useState<boolean>(true);
 
   useEffect(() => {
-    setMaintenances(StorageService.getMaintenances());
-    setVisits(StorageService.getVisits());
-    setCompanies(StorageService.getCompanies());
-    setTypes(StorageService.getEquipmentTypes());
-    setTechnicians(StorageService.getTechnicians());
-    setUnits(StorageService.getManufacturingUnits());
+    const loadDashboardData = async () => {
+      try {
+        setLoading(true);
+        // Busca todos os dados paralelamente para máxima performance
+        const [maintData, visitData, compData, typeData, techData, unitData] = await Promise.all([
+          ApiService.getMaintenances(),
+          ApiService.getVisits(),
+          ApiService.getCompanies(),
+          ApiService.getEquipmentTypes(),
+          ApiService.getTechnicians(),
+          ApiService.getManufacturingUnits()
+        ]);
+        
+        setMaintenances(maintData);
+        setVisits(visitData);
+        setCompanies(compData);
+        setTypes(typeData);
+        setTechnicians(techData);
+        setUnits(unitData);
+      } catch (error) {
+        console.error("Erro ao carregar dados do dashboard:", error);
+        toast.error("Erro ao carregar os indicadores.");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadDashboardData();
   }, []);
 
   // --- Filtered Data ---
-  const filteredMaintenances = maintenances.filter(m => !unitFilter || m.unitId === unitFilter);
-  const filteredVisits = visits.filter(v => !unitFilter || v.unitId === unitFilter);
+  // Proteção para snake_case do backend
+  const filteredMaintenances = maintenances.filter(m => {
+      const uId = m.unitId || (m as any).unit_id;
+      return !unitFilter || uId === unitFilter;
+  });
+  
+  const filteredVisits = visits.filter(v => {
+      const uId = v.unitId || (v as any).unit_id;
+      return !unitFilter || uId === unitFilter;
+  });
 
   // --- Calculations ---
 
@@ -46,10 +79,17 @@ const Dashboard: React.FC<DashboardProps> = ({ isDark, currentUser }) => {
 
   // Average Turnaround
   let avgTurnaround = 0;
-  const closedWithDates = concludedMaintenances.filter(m => m.shipmentDate && m.returnDate);
+  const closedWithDates = concludedMaintenances.filter(m => {
+      const sDate = m.shipmentDate || (m as any).shipment_date;
+      const rDate = m.returnDate || (m as any).return_date;
+      return sDate && rDate;
+  });
+  
   if (closedWithDates.length > 0) {
     const totalDays = closedWithDates.reduce((acc, m) => {
-        return acc + differenceInDays(parseISO(m.returnDate!), parseISO(m.shipmentDate!));
+        const sDate = String(m.shipmentDate || (m as any).shipment_date);
+        const rDate = String(m.returnDate || (m as any).return_date);
+        return acc + differenceInDays(parseISO(rDate), parseISO(sDate));
     }, 0);
     avgTurnaround = Math.round(totalDays / closedWithDates.length);
   }
@@ -68,7 +108,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isDark, currentUser }) => {
         const date = subMonths(new Date(), i);
         const start = startOfMonth(date);
         const end = endOfMonth(date);
-        const monthLabel = format(date, 'dd/MM'); // Using dd/MM for x-axis as per request style
+        const monthLabel = format(date, 'dd/MM');
 
         const count = filteredMaintenances.filter(m => {
             const d = m.date ? parseISO(m.date) : null;
@@ -84,15 +124,18 @@ const Dashboard: React.FC<DashboardProps> = ({ isDark, currentUser }) => {
   const evolutionData = getEvolutionData();
 
   // Chart: Top Companies/Sectors (Volume by Vendor)
-  const vendorData = companies.map(c => ({
-    name: c.name.length > 15 ? c.name.substring(0, 15) + '...' : c.name,
-    full_name: c.name,
-    manutencoes: filteredMaintenances.filter(m => m.companyId === c.id).length
-  })).filter(d => d.manutencoes > 0).sort((a,b) => b.manutencoes - a.manutencoes).slice(0, 5);
+  const vendorData = companies.map(c => {
+    const manutencoes = filteredMaintenances.filter(m => (m.companyId || (m as any).company_id) === c.id).length;
+    return {
+      name: c.name.length > 15 ? c.name.substring(0, 15) + '...' : c.name,
+      full_name: c.name,
+      manutencoes
+    };
+  }).filter(d => d.manutencoes > 0).sort((a,b) => b.manutencoes - a.manutencoes).slice(0, 5);
 
   // Widget: Top Technicians
   const topTechnicians = technicians.map(t => {
-      const visitCount = filteredVisits.filter(v => v.technicianId === t.id).length;
+      const visitCount = filteredVisits.filter(v => (v.technicianId || (v as any).technician_id) === t.id).length;
       return { ...t, count: visitCount };
   }).sort((a, b) => b.count - a.count).slice(0, 3);
 
@@ -128,6 +171,16 @@ const Dashboard: React.FC<DashboardProps> = ({ isDark, currentUser }) => {
     boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.1)'
   };
 
+  // Renderização de carregamento inicial
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full min-h-[400px] space-y-4">
+        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Montando seu dashboard...</p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 animate-fade-in pb-10">
       
@@ -152,7 +205,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isDark, currentUser }) => {
             <select 
                 value={unitFilter} 
                 onChange={(e) => setUnitFilter(e.target.value)}
-                className="bg-transparent border-none text-sm font-black text-gray-700 dark:text-gray-200 focus:ring-0 cursor-pointer pr-8 uppercase tracking-widest"
+                className="bg-transparent border-none text-sm font-black text-gray-700 dark:text-gray-200 focus:ring-0 cursor-pointer pr-8 uppercase tracking-widest outline-none"
             >
                 <option value="">Todas as Unidades</option>
                 {units.filter(u => u.active).map(u => (
@@ -193,7 +246,7 @@ const Dashboard: React.FC<DashboardProps> = ({ isDark, currentUser }) => {
         />
         <KPICard 
             title="Total de Visitas" 
-            value={visits.length} 
+            value={filteredVisits.length} 
             subtitle="Atendimentos realizados"
             icon={Briefcase} 
             colorClass="text-purple-600 dark:text-purple-400" 

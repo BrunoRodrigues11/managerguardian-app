@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api'; // Mudamos para o novo ApiService
 import { Maintenance, Visit, EquipmentType, FinancialRecord, FinancialStatus, MaintenanceType } from '../types';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, AreaChart, Area, ComposedChart } from 'recharts';
-import { TrendingUp, TrendingDown, Activity, ShieldCheck, AlertTriangle, DollarSign } from 'lucide-react';
+import { TrendingUp, TrendingDown, Activity, ShieldCheck, AlertTriangle, DollarSign, Loader2 } from 'lucide-react';
 import { format, subMonths, startOfMonth, endOfMonth, isWithinInterval, subDays, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 
@@ -11,26 +11,49 @@ const Analysis: React.FC = () => {
   const [visits, setVisits] = useState<Visit[]>([]);
   const [equipTypes, setEquipTypes] = useState<EquipmentType[]>([]);
   const [financials, setFinancials] = useState<FinancialRecord[]>([]);
+  
+  // Novos estados para gerenciar a requisição à API
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setMaintenances(StorageService.getMaintenances());
-    setVisits(StorageService.getVisits());
-    setEquipTypes(StorageService.getEquipmentTypes());
-    setFinancials(StorageService.getFinancialRecords());
+    const loadDashboardData = async () => {
+      try {
+        setLoading(true);
+        // Usamos Promise.all para disparar as 4 requisições ao mesmo tempo (muito mais rápido!)
+        const [maintData, visitData, typeData, finData] = await Promise.all([
+          ApiService.getMaintenances(),
+          ApiService.getVisits(),
+          ApiService.getEquipmentTypes(),
+          ApiService.getFinancialRecords()
+        ]);
+
+        setMaintenances(maintData);
+        setVisits(visitData);
+        setEquipTypes(typeData);
+        setFinancials(finData);
+      } catch (err) {
+        console.error('Erro ao carregar dados da análise:', err);
+        setError('Não foi possível carregar os dados do painel.');
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadDashboardData();
   }, []);
 
   // --- Data Processing Helpers ---
+  // (Nota: Adicionado suporte para snake_case vindo do PostgreSQL)
 
   // 1. Stability Index Calculation
-  // Logic: 100 (Perfect) - (Penalty based on recent volume vs threshold)
   const calculateStability = () => {
     const today = new Date();
     const last30DaysStart = subDays(today, 30);
     
-    // Count incidents in last 30 days (Visits + Maintenance created)
     const recentMaintenance = maintenances.filter(m => {
-        // Fallback to today if no date (assuming created recently for demo) or use shipmentDate
-        const d = m.shipmentDate ? parseISO(m.shipmentDate) : new Date(); 
+        const dateStr = m.shipmentDate || (m as any).shipment_date;
+        const d = dateStr ? parseISO(dateStr) : new Date(); 
         return isWithinInterval(d, { start: last30DaysStart, end: today });
     }).length;
     
@@ -39,12 +62,9 @@ const Analysis: React.FC = () => {
     ).length;
 
     const totalRecentIncidents = recentMaintenance + recentVisits;
-    
-    // Threshold: Arbitrary number where we consider the environment "Unstable" (e.g., 20 incidents/month)
     const stabilityThreshold = 20; 
-    let index = 100 - ((totalRecentIncidents / stabilityThreshold) * 50); // Scale logic
+    let index = 100 - ((totalRecentIncidents / stabilityThreshold) * 50); 
     
-    // Clamp between 0 and 100
     return Math.max(0, Math.min(100, Math.round(index)));
   };
 
@@ -53,7 +73,6 @@ const Analysis: React.FC = () => {
   let stabilityColor = 'text-red-600 bg-red-50 dark:bg-red-900/20 dark:text-red-400';
   if (stabilityIndex >= 80) { stabilityLabel = 'Excelente'; stabilityColor = 'text-green-600 bg-green-50 dark:bg-green-900/20 dark:text-green-400'; }
   else if (stabilityIndex >= 50) { stabilityLabel = 'Atenção'; stabilityColor = 'text-yellow-600 bg-yellow-50 dark:bg-yellow-900/20 dark:text-yellow-400'; }
-
 
   // 2. Trend Data (Last 6 Months)
   const getTrendData = () => {
@@ -65,12 +84,14 @@ const Analysis: React.FC = () => {
       const monthLabel = format(date, 'MMM', { locale: ptBR }).toUpperCase();
 
       const mExtCount = maintenances.filter(m => {
-         const d = m.shipmentDate ? parseISO(m.shipmentDate) : null;
+         const dateStr = m.shipmentDate || (m as any).shipment_date;
+         const d = dateStr ? parseISO(dateStr) : null;
          return d && isWithinInterval(d, { start, end }) && (m.type === MaintenanceType.EXTERNAL || !m.type);
       }).length;
 
       const mGarCount = maintenances.filter(m => {
-         const d = m.shipmentDate ? parseISO(m.shipmentDate) : null;
+         const dateStr = m.shipmentDate || (m as any).shipment_date;
+         const d = dateStr ? parseISO(dateStr) : null;
          return d && isWithinInterval(d, { start, end }) && m.type === MaintenanceType.WARRANTY;
       }).length;
 
@@ -90,7 +111,7 @@ const Analysis: React.FC = () => {
   };
   const trendData = getTrendData();
 
-  // 3. Fastest Growing Issues (Model/Type) - Current Month vs Last Month
+  // 3. Fastest Growing Issues
   const getGrowthData = () => {
       const now = new Date();
       const currentStart = startOfMonth(now);
@@ -98,22 +119,22 @@ const Analysis: React.FC = () => {
       const lastMonthStart = startOfMonth(subMonths(now, 1));
       const lastMonthEnd = endOfMonth(subMonths(now, 1));
 
-      // Helper to count by type in a range
       const countByType = (start: Date, end: Date) => {
           const counts: Record<string, number> = {};
           
-          // Check Maintenance
           maintenances.forEach(m => {
-              const d = m.shipmentDate ? parseISO(m.shipmentDate) : null;
-              if (d && isWithinInterval(d, { start, end })) {
-                  counts[m.equipmentTypeId] = (counts[m.equipmentTypeId] || 0) + 1;
+              const dateStr = m.shipmentDate || (m as any).shipment_date;
+              const equipId = m.equipmentTypeId || (m as any).equipment_type_id;
+              const d = dateStr ? parseISO(dateStr) : null;
+              if (d && isWithinInterval(d, { start, end }) && equipId) {
+                  counts[equipId] = (counts[equipId] || 0) + 1;
               }
           });
           
-          // Check Visits
           visits.forEach(v => {
-              if (isWithinInterval(parseISO(v.date), { start, end })) {
-                  counts[v.equipmentTypeId] = (counts[v.equipmentTypeId] || 0) + 1;
+              const equipId = v.equipmentTypeId || (v as any).equipment_type_id;
+              if (equipId && isWithinInterval(parseISO(v.date), { start, end })) {
+                  counts[equipId] = (counts[equipId] || 0) + 1;
               }
           });
           return counts;
@@ -122,7 +143,6 @@ const Analysis: React.FC = () => {
       const currentCounts = countByType(currentStart, currentEnd);
       const lastCounts = countByType(lastMonthStart, lastMonthEnd);
 
-      // Calculate Growth Delta
       const growthData = equipTypes.map(type => {
           const curr = currentCounts[type.id] || 0;
           const prev = lastCounts[type.id] || 0;
@@ -134,46 +154,70 @@ const Analysis: React.FC = () => {
               delta: delta
           };
       })
-      .filter(item => item.current > 0 || item.previous > 0) // Remove unused types
-      .sort((a, b) => b.delta - a.delta) // Sort by biggest growth
-      .slice(0, 5); // Top 5
+      .filter(item => item.current > 0 || item.previous > 0)
+      .sort((a, b) => b.delta - a.delta)
+      .slice(0, 5);
 
       return growthData;
   };
   const growthData = getGrowthData();
 
-  // 4. Cost by Equipment Type (Last 6 Months)
+  // 4. Cost by Equipment Type
   const getCostByEquipType = () => {
-      const sixMonthsAgo = startOfMonth(subMonths(new Date(), 5)); // Start of month 6 months ago
+      const sixMonthsAgo = startOfMonth(subMonths(new Date(), 5));
       const now = new Date();
       
-      const relevantFinancials = financials.filter(f => 
-          f.status === FinancialStatus.REALIZED && 
-          isWithinInterval(parseISO(f.date), { start: sixMonthsAgo, end: now })
-      );
+      const relevantFinancials = financials.filter(f => {
+          const dateStr = f.date;
+          return f.status === FinancialStatus.REALIZED && 
+                 isWithinInterval(parseISO(dateStr), { start: sixMonthsAgo, end: now });
+      });
 
       const costMap: Record<string, number> = {};
 
       relevantFinancials.forEach(f => {
-          // Link financial -> maintenance -> equipmentType
-          const parentMaintenance = maintenances.find(m => m.id === f.maintenanceId);
+          const maintId = f.maintenanceId || (f as any).maintenance_id;
+          const totalVal = f.totalValue || (f as any).total_value || 0;
+          const parentMaintenance = maintenances.find(m => m.id === maintId);
+          
           if (parentMaintenance) {
-              const typeName = equipTypes.find(t => t.id === parentMaintenance.equipmentTypeId)?.name || 'Outros';
-              costMap[typeName] = (costMap[typeName] || 0) + f.totalValue;
+              const equipId = parentMaintenance.equipmentTypeId || (parentMaintenance as any).equipment_type_id;
+              const typeName = equipTypes.find(t => t.id === equipId)?.name || 'Outros';
+              costMap[typeName] = (costMap[typeName] || 0) + Number(totalVal);
           }
       });
 
       return Object.entries(costMap)
           .map(([name, value]) => ({ name, value }))
-          .sort((a, b) => b.value - a.value); // Sort Descending
+          .sort((a, b) => b.value - a.value);
   };
   const costData = getCostByEquipType();
 
   const formatCurrency = (val: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
 
+  // --- Renderização de Loading / Erro ---
+  if (loading) {
+    return (
+      <div className="flex flex-col items-center justify-center h-96 space-y-4">
+        <Loader2 className="w-10 h-10 text-indigo-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Calculando indicadores...</p>
+      </div>
+    );
+  }
 
-  // --- Render ---
+  if (error) {
+    return (
+      <div className="flex flex-col items-center justify-center h-96 space-y-4">
+        <AlertTriangle className="w-12 h-12 text-red-500" />
+        <p className="text-gray-800 dark:text-white font-medium">{error}</p>
+        <button onClick={() => window.location.reload()} className="px-4 py-2 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">
+          Tentar novamente
+        </button>
+      </div>
+    );
+  }
 
+  // --- Render Principal ---
   return (
     <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col md:flex-row md:items-center justify-between">

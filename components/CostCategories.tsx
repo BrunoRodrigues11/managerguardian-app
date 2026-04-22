@@ -1,59 +1,94 @@
-
 import React, { useState, useEffect } from 'react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api'; // Atualizado para a API real
 import { CostCategory } from '../types';
-import { Plus, Edit, Trash2, Tags, AlertCircle } from 'lucide-react';
+import { Plus, Edit, Trash2, Tags, AlertCircle, Loader2 } from 'lucide-react';
 import ExcelImport from './ExcelImport';
 import { useDialog } from '../context/DialogContext';
 import { toast } from 'sonner';
 
 const CostCategories: React.FC = () => {
-  const { alert } = useDialog();
+  const { confirm, alert } = useDialog();
   const [list, setList] = useState<CostCategory[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [formData, setFormData] = useState<Partial<CostCategory>>({ name: '', description: '', active: true });
+  const [loading, setLoading] = useState<boolean>(true); // Estado de carregamento
 
-  const loadData = () => setList(StorageService.getCostCategories());
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      const data = await ApiService.getCostCategories();
+      setList(data);
+    } catch (error) {
+      console.error("Erro ao carregar categorias:", error);
+      toast.error("Erro ao carregar as categorias de custo.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => { loadData(); }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const data = { ...formData, id: editingId || StorageService.generateId() } as CostCategory;
-    StorageService.saveCostCategory(data);
-    toast.success(editingId ? "Categoria atualizada!" : "Categoria cadastrada!");
-    setIsModalOpen(false);
-    setEditingId(null);
-    setFormData({ name: '', description: '', active: true });
-    loadData();
+    try {
+      setLoading(true);
+      const data = { ...formData } as CostCategory;
+      
+      if (editingId) {
+          data.id = editingId;
+      }
+      
+      await ApiService.saveCostCategory(data);
+      toast.success(editingId ? "Categoria atualizada!" : "Categoria cadastrada!");
+      
+      setIsModalOpen(false);
+      setEditingId(null);
+      setFormData({ name: '', description: '', active: true });
+      await loadData();
+    } catch (error) {
+      console.error("Erro ao salvar categoria:", error);
+      toast.error("Erro ao salvar a categoria de custo.");
+      setLoading(false);
+    }
   };
 
   const handleImport = async (data: any[]) => {
-    let importedCount = 0;
-    
-    data.forEach((row: any) => {
-      // Mapeamento flexível de colunas
-      const name = row['Nome'] || row['nome'] || row['Natureza'] || row['natureza'];
-      const desc = row['Descrição'] || row['descricao'] || row['Description'] || '';
+    try {
+      setLoading(true);
+      const importPromises: Promise<any>[] = [];
+      let importedCount = 0;
       
-      if (name) {
-        const newCategory: CostCategory = {
-          id: StorageService.generateId(),
-          name: String(name).trim(),
-          description: String(desc).trim(),
-          active: true
-        };
-        StorageService.saveCostCategory(newCategory);
-        importedCount++;
-      }
-    });
+      data.forEach((row: any) => {
+        // Mapeamento flexível de colunas
+        const name = row['Nome'] || row['nome'] || row['Natureza'] || row['natureza'];
+        const desc = row['Descrição'] || row['descricao'] || row['Description'] || '';
+        
+        if (name) {
+          const newCategory: Partial<CostCategory> = {
+            name: String(name).trim(),
+            description: String(desc).trim(),
+            active: true
+          };
+          importPromises.push(ApiService.saveCostCategory(newCategory));
+          importedCount++;
+        }
+      });
 
-    loadData();
-    await alert({ 
-      title: "Importação Concluída", 
-      message: `${importedCount} categorias foram importadas com sucesso.`, 
-      type: "success" 
-    });
+      // Dispara todas as requisições simultaneamente
+      await Promise.all(importPromises);
+
+      await loadData();
+      await alert({ 
+        title: "Importação Concluída", 
+        message: `${importedCount} categorias foram importadas com sucesso.`, 
+        type: "success" 
+      });
+    } catch (error) {
+      console.error("Erro na importação:", error);
+      toast.error("Ocorreu um erro durante a importação das categorias.");
+      setLoading(false);
+    }
   };
 
   const handleEdit = (item: CostCategory) => {
@@ -63,16 +98,45 @@ const CostCategories: React.FC = () => {
   };
 
   const handleDelete = async (id: string) => {
-    const confirmed = await confirm('Tem certeza que deseja excluir esta categoria?');
+    const confirmed = await confirm({
+        title: "Excluir Categoria",
+        message: "Tem certeza que deseja excluir esta categoria? Ela não aparecerá mais nos lançamentos.",
+        type: "danger"
+    });
+
     if (confirmed) {
-      StorageService.deleteCostCategory(id);
-      toast.success("Categoria removida.");
-      loadData();
+      try {
+        setLoading(true);
+        await ApiService.deleteCostCategory(id);
+        toast.success("Categoria removida.");
+        await loadData();
+      } catch (error) {
+        console.error("Erro ao remover:", error);
+        toast.error("Erro ao tentar excluir a categoria.");
+        setLoading(false);
+      }
     }
   };
 
+  if (loading && list.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-96 space-y-4">
+        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Carregando categorias...</p>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6 animate-fade-in relative">
+      
+      {/* Overlay de carregamento para ações (salvar, excluir, importar) */}
+      {loading && list.length > 0 && (
+        <div className="absolute inset-0 bg-white/50 dark:bg-gray-900/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
+           <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row justify-between items-center bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 transition-colors duration-200 gap-4">
         <h3 className="text-sm font-black text-gray-400 uppercase tracking-[0.2em] ml-2">Tabela de Naturezas de Custo</h3>
         <div className="flex gap-3 w-full md:w-auto">

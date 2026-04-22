@@ -1,12 +1,11 @@
-
 import React, { useEffect, useState } from 'react';
-import { StorageService } from '../services/storage';
-import { Maintenance, FinancialRecord, FinancialStatus, CostCategory, Company, EquipmentType } from '../types';
+import { ApiService } from '../services/api'; // Mudamos para a API real
+import { Maintenance, FinancialRecord, FinancialStatus, CostCategory, Company, EquipmentType, MaintenanceStatus } from '../types';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from 'recharts';
-import { DollarSign, TrendingUp, AlertTriangle, Layers, Settings, FileText } from 'lucide-react';
+import { DollarSign, TrendingUp, AlertTriangle, Layers, Settings, FileText, Loader2 } from 'lucide-react';
 import CostCategories from './CostCategories';
-// Import date-fns utilities for formatting transaction dates
 import { format, parseISO } from 'date-fns';
+import { toast } from 'sonner';
 
 const COLORS = ['#10B981', '#F59E0B', '#3B82F6', '#EF4444', '#8B5CF6'];
 
@@ -17,14 +16,36 @@ const FinancialDashboard: React.FC = () => {
   const [companies, setCompanies] = useState<Company[]>([]);
   const [types, setTypes] = useState<EquipmentType[]>([]);
   const [maintenance, setMaintenance] = useState<Maintenance[]>([]);
+  const [loading, setLoading] = useState<boolean>(true); // Estado de carregamento
 
   useEffect(() => {
-    setFinancials(StorageService.getFinancialRecords());
-    setCategories(StorageService.getCostCategories());
-    setCompanies(StorageService.getCompanies());
-    setTypes(StorageService.getEquipmentTypes());
-    setMaintenance(StorageService.getMaintenances());
-  }, []);
+    const loadDashboardData = async () => {
+      try {
+        setLoading(true);
+        // Busca todos os dados simultaneamente para máxima performance
+        const [finData, catData, compData, typeData, maintData] = await Promise.all([
+          ApiService.getFinancialRecords(),
+          ApiService.getCostCategories(),
+          ApiService.getCompanies(),
+          ApiService.getEquipmentTypes(),
+          ApiService.getMaintenances()
+        ]);
+        
+        setFinancials(finData);
+        setCategories(catData);
+        setCompanies(compData);
+        setTypes(typeData);
+        setMaintenance(maintData);
+      } catch (error) {
+        console.error("Erro ao carregar dados financeiros:", error);
+        toast.error("Erro ao carregar os indicadores financeiros.");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    loadDashboardData();
+  }, [showConfig]); // Recarrega se voltar da tela de categorias (para atualizar caso algo mude)
 
   if (showConfig) {
       return (
@@ -36,41 +57,70 @@ const FinancialDashboard: React.FC = () => {
       );
   }
 
+  // --- Helpers para converter snake_case ---
+  const getVal = (f: FinancialRecord) => Number(f.totalValue || (f as any).total_value || 0);
+  const getMaintId = (f: FinancialRecord) => f.maintenanceId || (f as any).maintenance_id;
+  const getCatId = (f: FinancialRecord) => f.categoryId || (f as any).category_id;
+  const getCompId = (m: Maintenance) => m.companyId || (m as any).company_id;
+
   // --- KPIs ---
-  const totalRealized = financials.filter(f => f.status === FinancialStatus.REALIZED).reduce((acc, curr) => acc + curr.totalValue, 0);
-  const totalEstimated = financials.filter(f => f.status === FinancialStatus.ESTIMATED).reduce((acc, curr) => acc + curr.totalValue, 0);
+  const totalRealized = financials
+    .filter(f => f.status === FinancialStatus.REALIZED)
+    .reduce((acc, curr) => acc + getVal(curr), 0);
+
+  const totalEstimated = financials
+    .filter(f => f.status === FinancialStatus.ESTIMATED)
+    .reduce((acc, curr) => acc + getVal(curr), 0);
   
-  // Pending Costs (Maintenance concluded but with Estimated costs still)
+  // Pendências de Validação (Manutenção concluída, mas com custos ainda "Estimados")
   const pendingValidation = financials.filter(f => {
-      const parent = maintenance.find(m => m.id === f.maintenanceId);
-      // Logic: If maintenance is concluded but cost is Estimated
-      return f.status === FinancialStatus.ESTIMATED && parent?.status === 'Concluído'; // Using string literal or enum
+      const parent = maintenance.find(m => m.id === getMaintId(f));
+      return f.status === FinancialStatus.ESTIMATED && parent?.status === MaintenanceStatus.CONCLUDED; 
   }).length;
 
-  const avgCostPerTicket = totalRealized / (new Set(financials.filter(f => f.status === FinancialStatus.REALIZED).map(f => f.maintenanceId)).size || 1);
+  const realizedSet = new Set(financials.filter(f => f.status === FinancialStatus.REALIZED).map(f => getMaintId(f)));
+  const avgCostPerTicket = realizedSet.size > 0 ? (totalRealized / realizedSet.size) : 0;
 
   // --- Charts Data ---
   
   // Cost by Category
   const costByCategory = categories.map(cat => ({
       name: cat.name,
-      value: financials.filter(f => f.categoryId === cat.id && f.status === FinancialStatus.REALIZED).reduce((acc, c) => acc + c.totalValue, 0)
+      value: financials
+        .filter(f => getCatId(f) === cat.id && f.status === FinancialStatus.REALIZED)
+        .reduce((acc, c) => acc + getVal(c), 0)
   })).filter(i => i.value > 0);
 
   // Cost by Vendor (Top 5)
   const costByVendor = companies.map(comp => {
-      // Find maintenance records for this company
-      const companyMaintIds = maintenance.filter(m => m.companyId === comp.id).map(m => m.id);
+      // Encontra as manutenções da empresa
+      const companyMaintIds = maintenance.filter(m => getCompId(m) === comp.id).map(m => m.id);
       const total = financials
-        .filter(f => companyMaintIds.includes(f.maintenanceId) && f.status === FinancialStatus.REALIZED)
-        .reduce((acc, c) => acc + c.totalValue, 0);
+        .filter(f => companyMaintIds.includes(getMaintId(f)) && f.status === FinancialStatus.REALIZED)
+        .reduce((acc, c) => acc + getVal(c), 0);
       return { name: comp.name, value: total };
   }).sort((a,b) => b.value - a.value).slice(0, 5);
 
   const formatCurrency = (val: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val);
 
+  if (loading && financials.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full min-h-[400px] space-y-4">
+        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Calculando indicadores financeiros...</p>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6 animate-fade-in relative">
+      {/* Overlay de recarregamento (se já tiver dados na tela) */}
+      {loading && financials.length > 0 && (
+        <div className="absolute inset-0 bg-white/50 dark:bg-gray-900/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
+           <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row md:items-center justify-between">
         <div>
             <h2 className="text-2xl font-bold text-gray-800 dark:text-white">Gestão Financeira</h2>
@@ -205,17 +255,23 @@ const FinancialDashboard: React.FC = () => {
                         </tr>
                      </thead>
                      <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-50 dark:divide-gray-700">
-                        {financials.sort((a,b) => b.date.localeCompare(a.date)).slice(0, 10).map(f => {
-                            const parent = maintenance.find(m => m.id === f.maintenanceId);
+                        {[...financials].sort((a,b) => String(b.date || '').localeCompare(String(a.date || ''))).slice(0, 10).map(f => {
+                            const parent = maintenance.find(m => m.id === getMaintId(f));
+                            const ticketNum = parent?.ticketNumber || (parent as any)?.ticket_number;
+
                             return (
                                 <tr key={f.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
-                                    <td className="px-6 py-4 whitespace-nowrap text-xs font-bold text-gray-500 dark:text-gray-400">{format(parseISO(f.date), 'dd/MM/yyyy')}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-xs font-bold text-gray-500 dark:text-gray-400">
+                                        {f.date ? format(parseISO(String(f.date)), 'dd/MM/yyyy') : '-'}
+                                    </td>
                                     <td className="px-6 py-4 whitespace-nowrap">
-                                        <span className="text-[10px] font-black uppercase text-blue-600 dark:text-blue-400">{categories.find(c => c.id === f.categoryId)?.name}</span>
+                                        <span className="text-[10px] font-black uppercase text-blue-600 dark:text-blue-400">
+                                            {categories.find(c => c.id === getCatId(f))?.name || '-'}
+                                        </span>
                                     </td>
                                     <td className="px-6 py-4">
                                         <div className="text-sm font-bold text-gray-900 dark:text-white truncate max-w-xs">{f.description}</div>
-                                        <div className="text-[10px] font-bold text-gray-400 uppercase">{parent?.ticketNumber || 'N/A'}</div>
+                                        <div className="text-[10px] font-bold text-gray-400 uppercase">{ticketNum || 'N/A'}</div>
                                     </td>
                                     <td className="px-6 py-4 whitespace-nowrap text-center">
                                         <span className={`px-2 py-0.5 text-[9px] font-black uppercase rounded-full ${f.status === FinancialStatus.REALIZED ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300' : 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300'}`}>
@@ -223,7 +279,7 @@ const FinancialDashboard: React.FC = () => {
                                         </span>
                                     </td>
                                     <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-black text-gray-900 dark:text-white">
-                                        {formatCurrency(f.totalValue)}
+                                        {formatCurrency(getVal(f))}
                                     </td>
                                 </tr>
                             );

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api'; // Integrado com a API Real
 import { ManufacturingUnit, Profile } from '../types';
-import { Plus, Edit, Trash2, MapPin, Search, AlertCircle, Building2 } from 'lucide-react';
+import { Plus, Edit, Trash2, MapPin, Search, AlertCircle, Building2, Loader2 } from 'lucide-react';
 import { useDialog } from '../context/DialogContext';
 import { toast } from 'sonner';
 import ExcelImport from './ExcelImport';
@@ -13,63 +13,99 @@ const Units: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
+  const [loading, setLoading] = useState<boolean>(true); // Estado de carregamento
+
   const [formData, setFormData] = useState<Partial<ManufacturingUnit>>({ 
     name: '', code: '', city: '', state: '', active: true, notes: '' 
   });
 
-  const currentUser = StorageService.getCurrentUser();
+  const currentUser = ApiService.getCurrentUser();
+  
   const canDelete = useMemo(() => {
     if (!currentUser || profiles.length === 0) return false;
     return profiles
-      .filter(p => currentUser.profileIds.includes(p.id) && p.active)
-      .some(p => p.specialPermissions.delete_records);
+      .filter(p => currentUser.profileIds?.includes(p.id) && p.active)
+      .some(p => p.specialPermissions?.delete_records);
   }, [currentUser, profiles]);
 
-  const loadData = () => {
-    setUnits(StorageService.getManufacturingUnits());
-    setProfiles(StorageService.getProfiles());
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      const [unitData, profData] = await Promise.all([
+        ApiService.getManufacturingUnits(),
+        ApiService.getProfiles()
+      ]);
+      setUnits(unitData);
+      setProfiles(profData);
+    } catch (error) {
+      console.error("Erro ao carregar unidades:", error);
+      toast.error("Falha ao carregar as unidades fabris.");
+    } finally {
+      setLoading(false);
+    }
   };
   
   useEffect(() => { loadData(); }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const data = { ...formData, id: editingId || StorageService.generateId() } as ManufacturingUnit;
-    StorageService.saveManufacturingUnit(data);
-    toast.success(editingId ? "Unidade atualizada!" : "Unidade cadastrada!");
-    setIsModalOpen(false);
-    setEditingId(null);
-    setFormData({ name: '', code: '', city: '', state: '', active: true, notes: '' });
-    loadData();
+    try {
+      setLoading(true);
+      const data = { ...formData } as ManufacturingUnit;
+      if (editingId) {
+          data.id = editingId;
+      }
+
+      await ApiService.saveManufacturingUnit(data);
+      toast.success(editingId ? "Unidade atualizada!" : "Unidade cadastrada!");
+      setIsModalOpen(false);
+      setEditingId(null);
+      setFormData({ name: '', code: '', city: '', state: '', active: true, notes: '' });
+      await loadData();
+    } catch (error) {
+      console.error("Erro ao salvar unidade:", error);
+      toast.error("Erro ao tentar salvar o registro.");
+      setLoading(false);
+    }
   };
 
   const handleImport = async (data: any[]) => {
-    let importedCount = 0;
-    
-    data.forEach((row: any) => {
-      const name = row['Nome'] || row['nome'];
-      const code = row['Código'] || row['codigo'] || row['Sigla'] || row['sigla'];
-      if (name && code) {
-        const newUnit: ManufacturingUnit = {
-          id: StorageService.generateId(),
-          name: String(name).trim(),
-          code: String(code).trim().toUpperCase(),
-          city: String(row['Cidade'] || '').trim(),
-          state: String(row['Estado'] || '').trim().toUpperCase(),
-          active: true,
-          notes: String(row['Observações'] || '').trim()
-        };
-        StorageService.saveManufacturingUnit(newUnit);
-        importedCount++;
-      }
-    });
+    try {
+      setLoading(true);
+      const importPromises: Promise<any>[] = [];
+      let importedCount = 0;
+      
+      data.forEach((row: any) => {
+        const name = row['Nome'] || row['nome'];
+        const code = row['Código'] || row['codigo'] || row['Sigla'] || row['sigla'];
+        
+        if (name && code) {
+          const newUnit: Partial<ManufacturingUnit> = {
+            name: String(name).trim(),
+            code: String(code).trim().toUpperCase(),
+            city: String(row['Cidade'] || '').trim(),
+            state: String(row['Estado'] || '').trim().toUpperCase(),
+            active: true,
+            notes: String(row['Observações'] || '').trim()
+          };
+          importPromises.push(ApiService.saveManufacturingUnit(newUnit as ManufacturingUnit));
+          importedCount++;
+        }
+      });
 
-    loadData();
-    await alert({ 
-      title: "Importação Concluída", 
-      message: `${importedCount} unidades fabris importadas.`, 
-      type: "success" 
-    });
+      await Promise.all(importPromises);
+      await loadData();
+      
+      await alert({ 
+        title: "Importação Concluída", 
+        message: `${importedCount} unidades fabris importadas com sucesso.`, 
+        type: "success" 
+      });
+    } catch (error) {
+      console.error("Erro na importação:", error);
+      toast.error("Ocorreu um erro durante a importação em lote.");
+      setLoading(false);
+    }
   };
 
   const handleEdit = (item: ManufacturingUnit) => {
@@ -87,20 +123,47 @@ const Units: React.FC = () => {
     });
 
     if (confirmed) {
-      StorageService.deleteManufacturingUnit(id);
-      toast.success("Unidade removida.");
-      loadData();
+      try {
+        setLoading(true);
+        await ApiService.deleteManufacturingUnit(id);
+        toast.success("Unidade removida com sucesso.");
+        await loadData();
+      } catch (error) {
+        console.error("Erro ao excluir unidade:", error);
+        toast.error("Erro ao tentar excluir a unidade fabril.");
+        setLoading(false);
+      }
     }
   };
 
-  const filteredUnits = units.filter(u => 
-    u.name.toLowerCase().includes(filter.toLowerCase()) || 
-    u.code.toLowerCase().includes(filter.toLowerCase()) ||
-    u.city.toLowerCase().includes(filter.toLowerCase())
-  );
+  const filteredUnits = units.filter(u => {
+      const uName = u.name || '';
+      const uCode = u.code || '';
+      const uCity = u.city || '';
+      return uName.toLowerCase().includes(filter.toLowerCase()) || 
+             uCode.toLowerCase().includes(filter.toLowerCase()) ||
+             uCity.toLowerCase().includes(filter.toLowerCase());
+  });
+
+  if (loading && units.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-96 space-y-4">
+        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Carregando unidades fabris...</p>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6 animate-fade-in relative">
+      
+      {/* Overlay de carregamento para ações */}
+      {loading && units.length > 0 && (
+        <div className="absolute inset-0 bg-white/50 dark:bg-gray-900/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
+           <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+        </div>
+      )}
+
       {/* Toolbar */}
       <div className="flex flex-col md:flex-row justify-between items-center bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-100 dark:border-gray-700 shadow-sm gap-4">
         <div className="relative w-full md:max-w-xs">
@@ -159,7 +222,7 @@ const Units: React.FC = () => {
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-300 font-medium">
                         <MapPin size={14} className="text-gray-400" />
-                        {unit.city} - {unit.state}
+                        {unit.city || 'Cidade'} - {unit.state || 'UF'}
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-center">
@@ -275,7 +338,7 @@ const Units: React.FC = () => {
 
               <div className="flex gap-3 pt-2">
                 <button type="button" onClick={() => setIsModalOpen(false)} className="flex-1 px-4 py-3 text-gray-500 font-bold text-sm hover:bg-gray-100 dark:hover:bg-gray-700 rounded-xl transition-all">Cancelar</button>
-                <button type="submit" className="flex-1 px-4 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-black uppercase tracking-widest shadow-lg shadow-blue-500/20 transition-all">Salvar</button>
+                <button type="submit" disabled={loading} className="flex-1 px-4 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-black uppercase tracking-widest shadow-lg shadow-blue-500/20 transition-all active:scale-95 disabled:opacity-50">Salvar</button>
               </div>
             </form>
           </div>

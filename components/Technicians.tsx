@@ -1,110 +1,172 @@
-
 import React, { useState, useEffect } from 'react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api'; // Mudança para a API real
 import { Technician, Company } from '../types';
-import { Plus, Edit, Trash2, Search, User, AlertCircle } from 'lucide-react';
+import { Plus, Edit, Trash2, Search, User, AlertCircle, Loader2 } from 'lucide-react';
 import SearchableSelect from './SearchableSelect';
 import { toast } from 'sonner';
 import ExcelImport from './ExcelImport';
 import { useDialog } from '../context/DialogContext';
 
 const Technicians: React.FC = () => {
-  const { alert } = useDialog();
+  const { confirm, alert } = useDialog();
   const [technicians, setTechnicians] = useState<Technician[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
+  const [loading, setLoading] = useState<boolean>(true); // Novo estado de carregamento
 
   const [formData, setFormData] = useState<Partial<Technician>>({
     name: '', companyId: '', phone: '', email: '', active: true, notes: ''
   });
 
-  const loadData = () => {
-    setTechnicians(StorageService.getTechnicians());
-    setCompanies(StorageService.getCompanies());
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      const [techData, compData] = await Promise.all([
+        ApiService.getTechnicians(),
+        ApiService.getCompanies()
+      ]);
+      setTechnicians(techData);
+      setCompanies(compData);
+    } catch (error) {
+      console.error("Erro ao carregar técnicos:", error);
+      toast.error("Falha ao carregar os dados.");
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => { loadData(); }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const data = { 
-      ...formData, 
-      id: editingId || StorageService.generateId() 
-    } as Technician;
-    
-    StorageService.saveTechnician(data);
-    toast.success(editingId ? "Técnico atualizado!" : "Técnico cadastrado!");
-    setIsModalOpen(false);
-    setEditingId(null);
-    setFormData({ name: '', companyId: '', phone: '', email: '', active: true, notes: '' });
-    loadData();
+    try {
+      setLoading(true);
+      const data = { ...formData } as Technician;
+      if (editingId) {
+          data.id = editingId;
+      }
+      
+      await ApiService.saveTechnician(data);
+      toast.success(editingId ? "Técnico atualizado!" : "Técnico cadastrado!");
+      setIsModalOpen(false);
+      setEditingId(null);
+      setFormData({ name: '', companyId: '', phone: '', email: '', active: true, notes: '' });
+      await loadData();
+    } catch (error) {
+      console.error("Erro ao salvar técnico:", error);
+      toast.error("Erro ao salvar os dados.");
+      setLoading(false);
+    }
   };
 
   const handleImport = async (data: any[]) => {
-    let importedCount = 0;
-    let skippedCount = 0;
-    
-    data.forEach((row: any) => {
-      const name = row['Nome'] || row['nome'] || row['Técnico'];
-      const companyName = row['Empresa'] || row['empresa'] || row['Fornecedor'];
+    try {
+      setLoading(true);
+      const importPromises: Promise<any>[] = [];
+      let importedCount = 0;
+      let skippedCount = 0;
       
-      // Busca ID da empresa pelo nome
-      const linkedCompany = companies.find(c => c.name.toLowerCase() === String(companyName).toLowerCase().trim());
+      data.forEach((row: any) => {
+        const name = row['Nome'] || row['nome'] || row['Técnico'];
+        const companyName = row['Empresa'] || row['empresa'] || row['Fornecedor'];
+        
+        // Busca ID da empresa pelo nome
+        const linkedCompany = companies.find(c => c.name.toLowerCase() === String(companyName).toLowerCase().trim());
 
-      if (name && linkedCompany) {
-        const newTech: Technician = {
-          id: StorageService.generateId(),
-          name: String(name).trim(),
-          companyId: linkedCompany.id,
-          phone: row['Telefone'] || row['telefone'] || '',
-          email: row['Email'] || row['email'] || '',
-          active: true,
-          notes: ''
-        };
-        StorageService.saveTechnician(newTech);
-        importedCount++;
-      } else {
-        skippedCount++;
-      }
-    });
+        if (name && linkedCompany) {
+          const newTech: Partial<Technician> = {
+            name: String(name).trim(),
+            companyId: linkedCompany.id,
+            phone: row['Telefone'] || row['telefone'] || '',
+            email: row['Email'] || row['email'] || '',
+            active: true,
+            notes: ''
+          };
+          importPromises.push(ApiService.saveTechnician(newTech as Technician));
+          importedCount++;
+        } else {
+          skippedCount++;
+        }
+      });
 
-    loadData();
-    let message = `${importedCount} técnicos importados.`;
-    if (skippedCount > 0) message += ` ${skippedCount} ignorados (Empresa não encontrada).`;
-    
-    await alert({ 
-      title: "Resultado da Importação", 
-      message: message, 
-      type: skippedCount > 0 ? "warning" : "success" 
-    });
+      await Promise.all(importPromises);
+      await loadData();
+      
+      let message = `${importedCount} técnicos importados.`;
+      if (skippedCount > 0) message += ` ${skippedCount} ignorados (Empresa não encontrada).`;
+      
+      await alert({ 
+        title: "Resultado da Importação", 
+        message: message, 
+        type: skippedCount > 0 ? "warning" : "success" 
+      });
+    } catch (error) {
+      console.error("Erro na importação:", error);
+      toast.error("Ocorreu um erro durante a importação.");
+      setLoading(false);
+    }
   };
 
   const handleEdit = (tech: Technician) => {
-    setFormData(tech);
+    setFormData({
+        ...tech,
+        companyId: tech.companyId || (tech as any).company_id
+    });
     setEditingId(tech.id);
     setIsModalOpen(true);
   };
 
   const handleDelete = async (id: string) => {
-    const confirmed = await confirm('Tem certeza que deseja excluir este técnico?');
+    const confirmed = await confirm({
+        title: "Excluir Técnico",
+        message: "Tem certeza que deseja excluir este técnico?",
+        type: "danger"
+    });
+    
     if (confirmed) {
-      StorageService.deleteTechnician(id);
-      toast.success("Técnico removido.");
-      loadData();
+      try {
+        setLoading(true);
+        await ApiService.deleteTechnician(id);
+        toast.success("Técnico removido.");
+        await loadData();
+      } catch (error) {
+        console.error("Erro ao excluir:", error);
+        toast.error("Erro ao excluir o técnico.");
+        setLoading(false);
+      }
     }
   };
 
-  const filteredTechs = technicians.filter(t => 
-    t.name.toLowerCase().includes(filter.toLowerCase()) || 
-    t.email.toLowerCase().includes(filter.toLowerCase())
-  );
+  const filteredTechs = technicians.filter(t => {
+    const techName = t.name || '';
+    const techEmail = t.email || '';
+    return techName.toLowerCase().includes(filter.toLowerCase()) || 
+           techEmail.toLowerCase().includes(filter.toLowerCase());
+  });
 
   const getCompanyName = (id: string) => companies.find(c => c.id === id)?.name || 'N/A';
 
+  if (loading && technicians.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-96 space-y-4">
+        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Carregando quadro de técnicos...</p>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6 animate-fade-in relative">
+      
+      {/* Overlay de carregamento para ações */}
+      {loading && technicians.length > 0 && (
+        <div className="absolute inset-0 bg-white/50 dark:bg-gray-900/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
+           <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row justify-between items-center bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 transition-colors duration-200 gap-4">
         <div className="relative w-full md:max-w-md">
            <Search className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
@@ -146,7 +208,9 @@ const Technicians: React.FC = () => {
             </thead>
             <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
               {filteredTechs.length > 0 ? (
-                filteredTechs.map((tech) => (
+                filteredTechs.map((tech) => {
+                  const compId = tech.companyId || (tech as any).company_id;
+                  return (
                   <tr key={tech.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors group">
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex items-center">
@@ -156,7 +220,7 @@ const Technicians: React.FC = () => {
                         <span className="text-sm font-bold text-gray-900 dark:text-white">{tech.name}</span>
                       </div>
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-500 dark:text-gray-400">{getCompanyName(tech.companyId)}</td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-500 dark:text-gray-400">{getCompanyName(compId)}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                         <div className="flex flex-col">
                             <span className="font-bold text-gray-900 dark:text-gray-200">{tech.email}</span>
@@ -175,7 +239,7 @@ const Technicians: React.FC = () => {
                       </div>
                     </td>
                   </tr>
-                ))
+                )})
               ) : (
                 <tr>
                   <td colSpan={5} className="px-6 py-24 text-center">
@@ -211,7 +275,7 @@ const Technicians: React.FC = () => {
               <div>
                 <SearchableSelect 
                     label="Empresa Vinculada"
-                    options={companies}
+                    options={companies.filter(c => c.active)}
                     value={formData.companyId || ''}
                     onChange={(val) => setFormData({...formData, companyId: val})}
                     required
@@ -241,7 +305,7 @@ const Technicians: React.FC = () => {
 
               <div className="flex gap-3 pt-4 border-t border-gray-100 dark:border-gray-700">
                 <button type="button" onClick={() => setIsModalOpen(false)} className="flex-1 px-4 py-3 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 rounded-xl text-sm font-bold hover:bg-gray-200 transition-all">Cancelar</button>
-                <button type="submit" className="flex-1 px-4 py-3 bg-blue-600 text-white rounded-xl text-sm font-black uppercase tracking-widest shadow-lg shadow-blue-500/20 transition-all active:scale-95">Salvar</button>
+                <button type="submit" disabled={loading} className="flex-1 px-4 py-3 bg-blue-600 text-white rounded-xl text-sm font-black uppercase tracking-widest shadow-lg shadow-blue-500/20 transition-all active:scale-95 disabled:opacity-50">Salvar</button>
               </div>
             </form>
           </div>

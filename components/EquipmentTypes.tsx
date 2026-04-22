@@ -1,8 +1,7 @@
-
 import React, { useState, useEffect, useMemo } from 'react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api'; // Integrado com a API Real
 import { EquipmentType, Profile } from '../types';
-import { Plus, Edit, Trash2, Package, Search, AlertCircle } from 'lucide-react';
+import { Plus, Edit, Trash2, Package, Search, AlertCircle, Loader2 } from 'lucide-react';
 import { useDialog } from '../context/DialogContext';
 import { toast } from 'sonner';
 import ExcelImport from './ExcelImport';
@@ -15,55 +14,90 @@ const EquipmentTypes: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [formData, setFormData] = useState<Partial<EquipmentType>>({ name: '', active: true });
+  const [loading, setLoading] = useState<boolean>(true); // Estado de carregamento
 
-  const currentUser = StorageService.getCurrentUser();
+  const currentUser = ApiService.getCurrentUser();
+  
   const canDelete = useMemo(() => {
     if (!currentUser || profiles.length === 0) return false;
     return profiles
-      .filter(p => currentUser.profileIds.includes(p.id) && p.active)
-      .some(p => p.specialPermissions.delete_records);
+      .filter(p => currentUser.profileIds?.includes(p.id) && p.active)
+      .some(p => p.specialPermissions?.delete_records);
   }, [currentUser, profiles]);
 
-  const loadData = () => {
-    setTypes(StorageService.getEquipmentTypes());
-    setProfiles(StorageService.getProfiles());
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      const [typeData, profData] = await Promise.all([
+        ApiService.getEquipmentTypes(),
+        ApiService.getProfiles()
+      ]);
+      setTypes(typeData);
+      setProfiles(profData);
+    } catch (error) {
+      console.error("Erro ao carregar tipos de equipamento:", error);
+      toast.error("Falha ao carregar os dados.");
+    } finally {
+      setLoading(false);
+    }
   };
   
   useEffect(() => { loadData(); }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const data = { ...formData, id: editingId || StorageService.generateId() } as EquipmentType;
-    StorageService.saveEquipmentType(data);
-    toast.success(editingId ? "Tipo atualizado!" : "Tipo cadastrado!");
-    setIsModalOpen(false);
-    setEditingId(null);
-    setFormData({ name: '', active: true });
-    loadData();
+    try {
+      setLoading(true);
+      const data = { ...formData } as EquipmentType;
+      
+      if (editingId) {
+          data.id = editingId;
+      }
+
+      await ApiService.saveEquipmentType(data);
+      toast.success(editingId ? "Tipo atualizado!" : "Tipo cadastrado!");
+      
+      setIsModalOpen(false);
+      setEditingId(null);
+      setFormData({ name: '', active: true });
+      await loadData();
+    } catch (error) {
+      console.error("Erro ao salvar tipo de equipamento:", error);
+      toast.error("Erro ao tentar salvar o registro.");
+      setLoading(false);
+    }
   };
 
   const handleImport = async (data: any[]) => {
-    let importedCount = 0;
-    
-    data.forEach((row: any) => {
-      const name = row['Nome'] || row['nome'] || row['Tipo'] || row['tipo'];
-      if (name) {
-        const newType: EquipmentType = {
-          id: StorageService.generateId(),
-          name: String(name).trim(),
-          active: true
-        };
-        StorageService.saveEquipmentType(newType);
-        importedCount++;
-      }
-    });
+    try {
+      setLoading(true);
+      const importPromises: Promise<any>[] = [];
+      let importedCount = 0;
+      
+      data.forEach((row: any) => {
+        const name = row['Nome'] || row['nome'] || row['Tipo'] || row['tipo'];
+        if (name) {
+          const newType: Partial<EquipmentType> = {
+            name: String(name).trim(),
+            active: true
+          };
+          importPromises.push(ApiService.saveEquipmentType(newType));
+          importedCount++;
+        }
+      });
 
-    loadData();
-    await alert({ 
-      title: "Importação Concluída", 
-      message: `${importedCount} tipos de equipamento importados.`, 
-      type: "success" 
-    });
+      await Promise.all(importPromises);
+      await loadData();
+      await alert({ 
+        title: "Importação Concluída", 
+        message: `${importedCount} tipos de equipamento importados.`, 
+        type: "success" 
+      });
+    } catch (error) {
+      console.error("Erro na importação:", error);
+      toast.error("Ocorreu um erro durante a importação em lote.");
+      setLoading(false);
+    }
   };
 
   const handleEdit = (item: EquipmentType) => {
@@ -81,16 +115,40 @@ const EquipmentTypes: React.FC = () => {
     });
 
     if (confirmed) {
-      StorageService.deleteEquipmentType(id);
-      toast.success("Tipo removido com sucesso!");
-      loadData();
+      try {
+        setLoading(true);
+        await ApiService.deleteEquipmentType(id);
+        toast.success("Tipo removido com sucesso!");
+        await loadData();
+      } catch (error) {
+        console.error("Erro ao excluir:", error);
+        toast.error("Erro ao tentar remover o tipo de equipamento.");
+        setLoading(false);
+      }
     }
   };
 
-  const filteredTypes = types.filter(t => t.name.toLowerCase().includes(filter.toLowerCase()));
+  const filteredTypes = types.filter(t => (t.name || '').toLowerCase().includes(filter.toLowerCase()));
+
+  if (loading && types.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-96 space-y-4">
+        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Carregando equipamentos...</p>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6 animate-fade-in relative">
+      
+      {/* Overlay de carregamento para ações */}
+      {loading && types.length > 0 && (
+        <div className="absolute inset-0 bg-white/50 dark:bg-gray-900/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
+           <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+        </div>
+      )}
+
       {/* Toolbar */}
       <div className="flex flex-col md:flex-row justify-between items-center bg-white dark:bg-gray-800 p-4 rounded-xl border border-gray-100 dark:border-gray-700 shadow-sm gap-4">
         <div className="relative w-full md:max-w-xs">

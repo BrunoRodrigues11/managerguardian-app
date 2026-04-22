@@ -1,9 +1,9 @@
-
 import React, { useState, useEffect } from 'react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api'; // Atualizado para a API Real
 import { Visit, Maintenance, Company, Technician, VisitStatus, MaintenanceStatus, EquipmentType, FinancialRecord, FinancialStatus, ManufacturingUnit } from '../types';
-import { Download, Filter, FileText, Search, Calendar, FileDown, ShieldCheck, Building2 } from 'lucide-react';
+import { Download, Filter, FileText, Search, Calendar, FileDown, ShieldCheck, Building2, Loader2 } from 'lucide-react';
 import { format, parseISO, isWithinInterval, startOfDay, endOfDay } from 'date-fns';
+import { toast } from 'sonner';
 import SearchableSelect from './SearchableSelect';
 
 type ReportType = 'visits' | 'maintenance' | 'auditory';
@@ -15,6 +15,9 @@ const Reports: React.FC = () => {
   const [equipTypes, setEquipTypes] = useState<EquipmentType[]>([]);
   const [financials, setFinancials] = useState<FinancialRecord[]>([]);
   const [units, setUnits] = useState<ManufacturingUnit[]>([]);
+  const [allVisits, setAllVisits] = useState<Visit[]>([]);
+  const [allMaintenance, setAllMaintenance] = useState<Maintenance[]>([]);
+  const [loading, setLoading] = useState<boolean>(true); // Estado de carregamento
 
   // Filter State
   const [reportType, setReportType] = useState<ReportType>('visits');
@@ -30,59 +33,108 @@ const Reports: React.FC = () => {
   const [maintenanceResults, setMaintenanceResults] = useState<Maintenance[]>([]);
 
   useEffect(() => {
-    setCompanies(StorageService.getCompanies());
-    setTechnicians(StorageService.getTechnicians());
-    setEquipTypes(StorageService.getEquipmentTypes());
-    setFinancials(StorageService.getFinancialRecords());
-    setUnits(StorageService.getManufacturingUnits());
+    const loadMasterData = async () => {
+      try {
+        setLoading(true);
+        const [compData, techData, equipData, finData, unitData, visitData, maintData] = await Promise.all([
+            ApiService.getCompanies(),
+            ApiService.getTechnicians(),
+            ApiService.getEquipmentTypes(),
+            ApiService.getFinancialRecords(),
+            ApiService.getManufacturingUnits(),
+            ApiService.getVisits(),
+            ApiService.getMaintenances()
+        ]);
+        setCompanies(compData);
+        setTechnicians(techData);
+        setEquipTypes(equipData);
+        setFinancials(finData);
+        setUnits(unitData);
+        setAllVisits(visitData);
+        setAllMaintenance(maintData);
+      } catch (error) {
+        console.error("Erro ao carregar dados do relatório:", error);
+        toast.error("Falha ao carregar a base de dados.");
+      } finally {
+        setLoading(false);
+      }
+    };
+    
+    loadMasterData();
   }, []);
 
   // Filter Logic
   useEffect(() => {
+    if (loading) return; // Só aplica filtros se os dados já carregaram
+
     const start = startOfDay(parseISO(startDate));
     const end = endOfDay(parseISO(endDate));
 
     if (reportType === 'visits') {
-      const allVisits = StorageService.getVisits();
       const filtered = allVisits.filter(v => {
-        const vDate = parseISO(v.date);
+        const vDate = parseISO(String(v.date || ''));
+        if (isNaN(vDate.getTime())) return false; // Ignora se não tem data válida
         const dateMatch = isWithinInterval(vDate, { start, end });
         const statusMatch = selectedStatus === 'all' || v.status === selectedStatus;
-        const companyMatch = selectedCompany === 'all' || v.companyId === selectedCompany;
-        const techMatch = selectedTech === 'all' || v.technicianId === selectedTech;
-        const unitMatch = selectedUnit === 'all' || v.unitId === selectedUnit;
+        
+        const compId = v.companyId || (v as any).company_id;
+        const companyMatch = selectedCompany === 'all' || compId === selectedCompany;
+        
+        const techId = v.technicianId || (v as any).technician_id;
+        const techMatch = selectedTech === 'all' || techId === selectedTech;
+        
+        const unitId = v.unitId || (v as any).unit_id;
+        const unitMatch = selectedUnit === 'all' || unitId === selectedUnit;
+        
         return dateMatch && statusMatch && companyMatch && techMatch && unitMatch;
       });
-      setVisitResults(filtered.sort((a, b) => b.date.localeCompare(a.date)));
+      setVisitResults(filtered.sort((a, b) => String(b.date || '').localeCompare(String(a.date || ''))));
     } else if (reportType === 'maintenance') {
-      const allMaintenance = StorageService.getMaintenances();
       const filtered = allMaintenance.filter(m => {
-        // Para manutenção, filtramos pela data de abertura (date) ou data de registro
-        const mDate = m.date ? parseISO(m.date) : (m.shipmentDate ? parseISO(m.shipmentDate) : new Date());
+        const sDate = m.shipmentDate || (m as any).shipment_date;
+        // Para manutenção, filtramos pela data de abertura ou data de registro
+        const mDate = m.date ? parseISO(m.date) : (sDate ? parseISO(sDate) : new Date());
         const dateMatch = isWithinInterval(mDate, { start, end });
         
         const statusMatch = selectedStatus === 'all' || m.status === selectedStatus;
-        const companyMatch = selectedCompany === 'all' || m.companyId === selectedCompany;
-        const unitMatch = selectedUnit === 'all' || m.unitId === selectedUnit;
+        
+        const compId = m.companyId || (m as any).company_id;
+        const companyMatch = selectedCompany === 'all' || compId === selectedCompany;
+        
+        const unitId = m.unitId || (m as any).unit_id;
+        const unitMatch = selectedUnit === 'all' || unitId === selectedUnit;
+        
         return dateMatch && statusMatch && companyMatch && unitMatch;
       });
       setMaintenanceResults(filtered);
     } else if (reportType === 'auditory') {
-      const allMaintenance = StorageService.getMaintenances();
       const filtered = allMaintenance.filter(m => {
+        const isAuditedStatus = m.isAudited || (m as any).is_audited;
+        const aDate = m.auditDate || (m as any).audit_date;
+        
         // Para auditoria, filtramos apenas os auditados e pela data da auditoria
-        if (!m.isAudited || !m.auditDate) return false;
+        if (!isAuditedStatus || !aDate) return false;
 
-        const auditDate = parseISO(m.auditDate);
+        const auditDate = parseISO(String(aDate));
+        if (isNaN(auditDate.getTime())) return false;
+
         const dateMatch = isWithinInterval(auditDate, { start, end });
-        const companyMatch = selectedCompany === 'all' || m.companyId === selectedCompany;
-        const unitMatch = selectedUnit === 'all' || m.unitId === selectedUnit;
+        
+        const compId = m.companyId || (m as any).company_id;
+        const companyMatch = selectedCompany === 'all' || compId === selectedCompany;
+        
+        const unitId = m.unitId || (m as any).unit_id;
+        const unitMatch = selectedUnit === 'all' || unitId === selectedUnit;
         
         return dateMatch && companyMatch && unitMatch;
       });
-      setMaintenanceResults(filtered.sort((a, b) => (b.auditDate || '').localeCompare(a.auditDate || '')));
+      setMaintenanceResults(filtered.sort((a, b) => {
+          const adA = a.auditDate || (a as any).audit_date || '';
+          const adB = b.auditDate || (b as any).audit_date || '';
+          return String(adB).localeCompare(String(adA));
+      }));
     }
-  }, [reportType, startDate, endDate, selectedStatus, selectedCompany, selectedTech, selectedUnit]);
+  }, [reportType, startDate, endDate, selectedStatus, selectedCompany, selectedTech, selectedUnit, allVisits, allMaintenance, loading]);
 
   // Helpers
   const getName = (list: any[], id: string) => list.find(i => i.id === id)?.name || '-';
@@ -90,8 +142,8 @@ const Reports: React.FC = () => {
 
   const getRealizedCost = (maintId: string) => {
     return financials
-      .filter(f => f.maintenanceId === maintId && f.status === FinancialStatus.REALIZED)
-      .reduce((acc, curr) => acc + curr.totalValue, 0);
+      .filter(f => (f.maintenanceId || (f as any).maintenance_id) === maintId && f.status === FinancialStatus.REALIZED)
+      .reduce((acc, curr) => acc + Number(curr.totalValue || (curr as any).total_value || 0), 0);
   };
 
   // Export to PDF (Native Print)
@@ -109,54 +161,58 @@ const Reports: React.FC = () => {
       headers = ['Data', 'Chamado', 'Status', 'Unidade', 'Empresa', 'Técnico', 'Tipo Equip.', 'Marca', 'Modelo', 'Serial', 'Patrimonio', 'Problema', 'Início', 'Fim'];
       data = visitResults.map(v => [
         v.date,
-        v.ticketNumber,
+        v.ticketNumber || (v as any).ticket_number,
         v.status,
-        getName(units, v.unitId),
-        getName(companies, v.companyId),
-        getName(technicians, v.technicianId),
-        getName(equipTypes, v.equipmentTypeId),
+        getName(units, String(v.unitId || (v as any).unit_id)),
+        getName(companies, String(v.companyId || (v as any).company_id)),
+        getName(technicians, String(v.technicianId || (v as any).technician_id)),
+        getName(equipTypes, String(v.equipmentTypeId || (v as any).equipment_type_id)),
         v.brand || '',
         v.model || '',
-        v.serialNumber || '',
-        v.assetTag || '',
-        `"${v.issueSummary.replace(/"/g, '""')}"`, // Quote and escape quotes
-        v.startTime,
-        v.endTime
+        v.serialNumber || (v as any).serial_number || '',
+        v.assetTag || (v as any).asset_tag || '',
+        `"${String(v.issueSummary || (v as any).issue_summary || '').replace(/"/g, '""')}"`, // Quote and escape quotes
+        v.startTime || (v as any).start_time || '',
+        v.endTime || (v as any).end_time || ''
       ]);
       filename = `relatorio_visitas_${startDate}_${endDate}.csv`;
     } else if (reportType === 'maintenance') {
       headers = ['Chamado', 'Status', 'Unidade', 'Empresa', 'Equipamento', 'Marca', 'Modelo', 'Serial', 'Patrimônio', 'Data Envio', 'NF', 'Data Retorno'];
       data = maintenanceResults.map(m => [
-        m.ticketNumber,
+        m.ticketNumber || (m as any).ticket_number,
         m.status,
-        getName(units, m.unitId),
-        getName(companies, m.companyId),
-        getName(equipTypes, m.equipmentTypeId),
+        getName(units, String(m.unitId || (m as any).unit_id)),
+        getName(companies, String(m.companyId || (m as any).company_id)),
+        getName(equipTypes, String(m.equipmentTypeId || (m as any).equipment_type_id)),
         m.brand || '',
-        m.model,
-        m.serialNumber,
-        m.assetTag,
-        m.shipmentDate || '',
-        m.invoiceNumber || '',
-        m.returnDate || ''
+        m.model || '',
+        m.serialNumber || (m as any).serial_number || '',
+        m.assetTag || (m as any).asset_tag || '',
+        m.shipmentDate || (m as any).shipment_date || '',
+        m.invoiceNumber || (m as any).invoice_number || '',
+        m.returnDate || (m as any).return_date || ''
       ]);
       filename = `relatorio_manutencao_${startDate}_${endDate}.csv`;
     } else if (reportType === 'auditory') {
       headers = ['Data Auditoria', 'Chamado', 'Empresa', 'Equipamento', 'Valor Aprovado', 'Valor Realizado', 'Divergencia', 'Auditor', 'Notas'];
       data = maintenanceResults.map(m => {
-        const approved = m.approvedValue || 0;
+        const approved = Number(m.approvedValue !== undefined ? m.approvedValue : ((m as any).approved_value || 0));
         const realized = getRealizedCost(m.id);
         const diff = realized - approved;
+        const aDate = m.auditDate || (m as any).audit_date;
+        const aUser = m.auditUser || (m as any).audit_user || '';
+        const aNotes = m.auditNotes || (m as any).audit_notes || '';
+
         return [
-            m.auditDate ? format(parseISO(m.auditDate), 'dd/MM/yyyy HH:mm') : '',
-            m.ticketNumber,
-            getName(companies, m.companyId),
-            getName(equipTypes, m.equipmentTypeId),
+            aDate ? format(parseISO(String(aDate)), 'dd/MM/yyyy HH:mm') : '',
+            m.ticketNumber || (m as any).ticket_number,
+            getName(companies, String(m.companyId || (m as any).company_id)),
+            getName(equipTypes, String(m.equipmentTypeId || (m as any).equipment_type_id)),
             approved.toFixed(2),
             realized.toFixed(2),
             diff.toFixed(2),
-            m.auditUser || '',
-            `"${(m.auditNotes || '').replace(/"/g, '""')}"`
+            aUser,
+            `"${String(aNotes).replace(/"/g, '""')}"`
         ];
       });
       filename = `relatorio_auditoria_${startDate}_${endDate}.csv`;
@@ -190,6 +246,15 @@ const Reports: React.FC = () => {
   const getTechOptions = () => [{ id: 'all', name: 'Todos os Técnicos' }, ...technicians];
   const getUnitOptions = () => [{ id: 'all', name: 'Todas as Unidades' }, ...units];
 
+  if (loading && allMaintenance.length === 0 && allVisits.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-full min-h-[400px] space-y-4">
+        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Preparando motor de relatórios...</p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       
@@ -215,7 +280,14 @@ const Reports: React.FC = () => {
       </div>
 
       {/* Controls Card (Hidden on print) */}
-      <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 transition-colors duration-200 print:hidden">
+      <div className="bg-white dark:bg-gray-800 p-6 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 transition-colors duration-200 print:hidden relative">
+        
+        {loading && (
+            <div className="absolute inset-0 bg-white/50 dark:bg-gray-900/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
+                <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
+            </div>
+        )}
+
         <div className="flex flex-col md:flex-row md:items-center justify-between mb-6 gap-4">
            <h2 className="text-lg font-bold text-gray-800 dark:text-white flex items-center">
              <Filter className="w-5 h-5 mr-2" /> Configuração do Relatório
@@ -372,51 +444,58 @@ const Reports: React.FC = () => {
               {reportType === 'visits' ? (
                  visitResults.length > 0 ? visitResults.map(row => (
                     <tr key={row.id} className="hover:bg-gray-50 dark:hover:bg-gray-700 print:hover:bg-transparent">
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white print:text-black">{format(parseISO(row.date), 'dd/MM/yyyy')}</td>
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-medium print:text-black">{row.ticketNumber}</td>
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(units, row.unitId)}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white print:text-black">{row.date ? format(parseISO(row.date), 'dd/MM/yyyy') : ''}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-medium print:text-black">{row.ticketNumber || (row as any).ticket_number}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(units, String(row.unitId || (row as any).unit_id))}</td>
                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{row.status}</td>
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(companies, row.companyId)}</td>
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(technicians, row.technicianId)}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(companies, String(row.companyId || (row as any).company_id))}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(technicians, String(row.technicianId || (row as any).technician_id))}</td>
                     </tr>
                  )) : <tr><td colSpan={6} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400 print:text-black">Nenhum registro encontrado para os filtros selecionados.</td></tr>
               ) : reportType === 'maintenance' ? (
-                 maintenanceResults.length > 0 ? maintenanceResults.map(row => (
+                 maintenanceResults.length > 0 ? maintenanceResults.map(row => {
+                   const sDate = row.shipmentDate || (row as any).shipment_date;
+                   const rDate = row.returnDate || (row as any).return_date;
+                   const invNumber = row.invoiceNumber || (row as any).invoice_number;
+
+                   return (
                     <tr key={row.id} className="hover:bg-gray-50 dark:hover:bg-gray-700 print:hover:bg-transparent">
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-medium print:text-black">{row.ticketNumber}</td>
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(units, row.unitId)}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-medium print:text-black">{row.ticketNumber || (row as any).ticket_number}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(units, String(row.unitId || (row as any).unit_id))}</td>
                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{row.status}</td>
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(companies, row.companyId)}</td>
-                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(equipTypes, row.equipmentTypeId)} - {row.model}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(companies, String(row.companyId || (row as any).company_id))}</td>
+                       <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(equipTypes, String(row.equipmentTypeId || (row as any).equipment_type_id))} - {row.model}</td>
                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">
-                          {row.shipmentDate && format(parseISO(row.shipmentDate), 'dd/MM/yyyy')}
-                          {row.invoiceNumber && <span className="block text-xs text-gray-400 print:text-gray-600">NF: {row.invoiceNumber}</span>}
+                          {sDate && format(parseISO(sDate), 'dd/MM/yyyy')}
+                          {invNumber && <span className="block text-xs text-gray-400 print:text-gray-600">NF: {invNumber}</span>}
                        </td>
                        <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">
-                          {row.returnDate ? format(parseISO(row.returnDate), 'dd/MM/yyyy') : '-'}
+                          {rDate ? format(parseISO(rDate), 'dd/MM/yyyy') : '-'}
                        </td>
                     </tr>
-                 )) : <tr><td colSpan={7} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400 print:text-black">Nenhum registro encontrado para os filtros selecionados.</td></tr>
+                 )}) : <tr><td colSpan={7} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400 print:text-black">Nenhum registro encontrado para os filtros selecionados.</td></tr>
               ) : (
                  maintenanceResults.length > 0 ? maintenanceResults.map(row => {
-                    const approved = row.approvedValue || 0;
+                    const approved = Number(row.approvedValue !== undefined ? row.approvedValue : ((row as any).approved_value || 0));
                     const realized = getRealizedCost(row.id);
                     const diff = realized - approved;
                     const hasDivergence = Math.abs(diff) > 0.01;
+                    const aDate = row.auditDate || (row as any).audit_date;
+                    const aUser = row.auditUser || (row as any).audit_user;
 
                     return (
                         <tr key={row.id} className="hover:bg-gray-50 dark:hover:bg-gray-700 print:hover:bg-transparent">
-                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-medium print:text-black">{row.ticketNumber}</td>
-                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(companies, row.companyId)}</td>
+                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900 dark:text-white font-medium print:text-black">{row.ticketNumber || (row as any).ticket_number}</td>
+                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{getName(companies, String(row.companyId || (row as any).company_id))}</td>
                            <td className="px-6 py-4 whitespace-nowrap text-right text-sm text-gray-500 dark:text-gray-400 print:text-black">{formatCurrency(approved)}</td>
                            <td className="px-6 py-4 whitespace-nowrap text-right text-sm text-gray-900 dark:text-white font-bold print:text-black">{formatCurrency(realized)}</td>
                            <td className={`px-6 py-4 whitespace-nowrap text-center text-sm font-bold ${hasDivergence ? 'text-red-600' : 'text-green-600'}`}>
                                {diff > 0 ? '+' : ''}{formatCurrency(diff)}
                            </td>
                            <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">
-                              {row.auditDate ? format(parseISO(row.auditDate), 'dd/MM/yyyy HH:mm') : '-'}
+                              {aDate ? format(parseISO(aDate), 'dd/MM/yyyy HH:mm') : '-'}
                            </td>
-                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{row.auditUser || '-'}</td>
+                           <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400 print:text-black">{aUser || '-'}</td>
                         </tr>
                     );
                  }) : <tr><td colSpan={7} className="px-6 py-8 text-center text-gray-500 dark:text-gray-400 print:text-black">Nenhum registro de auditoria encontrado para os filtros selecionados.</td></tr>

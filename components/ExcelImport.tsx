@@ -1,4 +1,3 @@
-
 import React, { useRef } from 'react';
 import * as XLSX from 'xlsx';
 import { Upload, FileSpreadsheet } from 'lucide-react';

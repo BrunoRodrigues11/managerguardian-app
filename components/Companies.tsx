@@ -1,8 +1,7 @@
-
 import React, { useState, useEffect, useMemo } from 'react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api'; // Mudança para a API real
 import { Company, VendorType, Profile } from '../types';
-import { Plus, Edit, Trash2, Search, Building2, AlertCircle } from 'lucide-react';
+import { Plus, Edit, Trash2, Search, Building2, AlertCircle, Loader2 } from 'lucide-react';
 import { useDialog } from '../context/DialogContext';
 import { toast } from 'sonner';
 import ExcelImport from './ExcelImport';
@@ -14,75 +13,126 @@ const Companies: React.FC = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
+  const [loading, setLoading] = useState<boolean>(true); // Estado de carregamento
 
-  const currentUser = StorageService.getCurrentUser();
+  const currentUser = ApiService.getCurrentUser(); // Chamada síncrona do cache local
+
   const canDelete = useMemo(() => {
     if (!currentUser || profiles.length === 0) return false;
     return profiles
-      .filter(p => currentUser.profileIds.includes(p.id) && p.active)
-      .some(p => p.specialPermissions.delete_records);
+      .filter(p => currentUser.profileIds?.includes(p.id) && p.active)
+      .some(p => p.specialPermissions?.delete_records);
   }, [currentUser, profiles]);
 
   const [formData, setFormData] = useState<Partial<Company>>({
     name: '', type: VendorType.GENERAL, contactName: '', contactInfo: '', cnpj: '', address: '', active: true, notes: ''
   });
 
-  const loadData = () => {
-      setCompanies(StorageService.getCompanies());
-      setProfiles(StorageService.getProfiles());
+  const loadData = async () => {
+    try {
+      setLoading(true);
+      // Carrega perfis e empresas paralelamente
+      const [compData, profData] = await Promise.all([
+        ApiService.getCompanies(),
+        ApiService.getProfiles()
+      ]);
+      setCompanies(compData);
+      setProfiles(profData);
+    } catch (error) {
+      console.error("Erro ao carregar empresas:", error);
+      toast.error("Não foi possível carregar os dados.");
+    } finally {
+      setLoading(false);
+    }
   };
+
   useEffect(() => { loadData(); }, []);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const data = { ...formData, id: editingId || StorageService.generateId() } as Company;
-    StorageService.saveCompany(data);
-    toast.success(editingId ? "Empresa atualizada com sucesso!" : "Empresa cadastrada com sucesso!");
-    setIsModalOpen(false);
-    setEditingId(null);
-    setFormData({ name: '', type: VendorType.GENERAL, contactName: '', contactInfo: '', cnpj: '', address: '', active: true, notes: '' });
-    loadData();
+    try {
+      setLoading(true);
+      const data = { ...formData } as Company;
+      
+      // Se estiver editando, passa o ID, se não, envia sem ID para a API criar
+      if (editingId) {
+          data.id = editingId;
+      }
+      
+      // Prepara o payload mapeando cnpj para document (se o backend ainda exigir document)
+      const payload = {
+          ...data,
+          document: data.cnpj
+      };
+
+      await ApiService.saveCompany(payload);
+      toast.success(editingId ? "Empresa atualizada com sucesso!" : "Empresa cadastrada com sucesso!");
+      
+      setIsModalOpen(false);
+      setEditingId(null);
+      setFormData({ name: '', type: VendorType.GENERAL, contactName: '', contactInfo: '', cnpj: '', address: '', active: true, notes: '' });
+      await loadData();
+    } catch (error) {
+      console.error("Erro ao salvar empresa:", error);
+      toast.error("Erro ao salvar os dados da empresa.");
+      setLoading(false);
+    }
   };
 
   const handleImport = async (data: any[]) => {
-    let importedCount = 0;
-    
-    data.forEach((row: any) => {
-      const name = row['Razão Social'] || row['razao_social'] || row['Nome'] || row['nome'];
-      if (name) {
-        // Tenta mapear o tipo, ou usa Geral como fallback
-        let type = VendorType.GENERAL;
-        const rowType = String(row['Tipo'] || row['tipo'] || '').toUpperCase();
-        if (rowType.includes('IMPRESS')) type = VendorType.PRINTER;
-        else if (rowType.includes('HARDWARE')) type = VendorType.HARDWARE;
-        else if (rowType.includes('TI')) type = VendorType.IT;
+    try {
+      setLoading(true);
+      const importPromises: Promise<any>[] = [];
+      let importedCount = 0;
+      
+      data.forEach((row: any) => {
+        const name = row['Razão Social'] || row['razao_social'] || row['Nome'] || row['nome'];
+        if (name) {
+          let type = VendorType.GENERAL;
+          const rowType = String(row['Tipo'] || row['tipo'] || '').toUpperCase();
+          if (rowType.includes('IMPRESS')) type = VendorType.PRINTER;
+          else if (rowType.includes('HARDWARE')) type = VendorType.HARDWARE;
+          else if (rowType.includes('TI')) type = VendorType.IT;
 
-        const newCompany: Company = {
-          id: StorageService.generateId(),
-          name: String(name).trim(),
-          type: type,
-          contactName: row['Contato'] || row['contato'] || 'Comercial',
-          contactInfo: row['Email'] || row['Telefone'] || row['email'] || '',
-          cnpj: row['CNPJ'] || row['cnpj'] || '',
-          address: row['Endereço'] || row['endereco'] || '',
-          active: true,
-          notes: ''
-        };
-        StorageService.saveCompany(newCompany);
-        importedCount++;
-      }
-    });
+          const newCompany: Partial<Company> = {
+            name: String(name).trim(),
+            type: type,
+            contactName: row['Contato'] || row['contato'] || 'Comercial',
+            contactInfo: row['Email'] || row['Telefone'] || row['email'] || '',
+            cnpj: row['CNPJ'] || row['cnpj'] || '',
+            document: row['CNPJ'] || row['cnpj'] || '', // Fallback pro backend
+            address: row['Endereço'] || row['endereco'] || '',
+            active: true,
+            notes: ''
+          };
+          
+          importPromises.push(ApiService.saveCompany(newCompany));
+          importedCount++;
+        }
+      });
 
-    loadData();
-    await alert({ 
-      title: "Importação Concluída", 
-      message: `${importedCount} empresas foram cadastradas.`, 
-      type: "success" 
-    });
+      // Dispara todas as requisições de criação ao mesmo tempo
+      await Promise.all(importPromises);
+
+      await loadData();
+      await alert({ 
+        title: "Importação Concluída", 
+        message: `${importedCount} empresas foram cadastradas.`, 
+        type: "success" 
+      });
+    } catch (error) {
+      console.error("Erro na importação:", error);
+      toast.error("Ocorreu um erro durante a importação.");
+      setLoading(false);
+    }
   };
 
   const handleEdit = (company: Company) => {
-    setFormData(company);
+    // Restaura o CNPJ a partir do document (caso o backend tenha retornado document)
+    setFormData({
+        ...company,
+        cnpj: company.cnpj || (company as any).document || ''
+    });
     setEditingId(company.id);
     setIsModalOpen(true);
   };
@@ -96,20 +146,47 @@ const Companies: React.FC = () => {
     });
 
     if (confirmed) {
-      StorageService.deleteCompany(id);
-      toast.success("Empresa excluída com sucesso!");
-      loadData();
+      try {
+        setLoading(true);
+        await ApiService.deleteCompany(id);
+        toast.success("Empresa excluída com sucesso!");
+        await loadData();
+      } catch (error) {
+        console.error("Erro ao excluir:", error);
+        toast.error("Erro ao tentar excluir a empresa.");
+        setLoading(false);
+      }
     }
   };
 
-  const filteredCompanies = companies.filter(c => 
-    c.name.toLowerCase().includes(filter.toLowerCase()) || 
-    c.contactName.toLowerCase().includes(filter.toLowerCase()) ||
-    (c.cnpj && c.cnpj.includes(filter))
-  );
+  const filteredCompanies = companies.filter(c => {
+    const cName = c.name || '';
+    const contactName = c.contactName || (c as any).contact_name || '';
+    const cnpj = c.cnpj || (c as any).document || '';
+
+    return cName.toLowerCase().includes(filter.toLowerCase()) || 
+           contactName.toLowerCase().includes(filter.toLowerCase()) ||
+           cnpj.includes(filter);
+  });
+
+  if (loading && companies.length === 0) {
+    return (
+      <div className="flex flex-col items-center justify-center h-96 space-y-4">
+        <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+        <p className="text-gray-500 dark:text-gray-400">Carregando empresas...</p>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6 animate-fade-in relative">
+      
+      {loading && companies.length > 0 && (
+        <div className="absolute inset-0 bg-white/50 dark:bg-gray-900/50 z-10 flex items-center justify-center rounded-lg backdrop-blur-sm">
+           <Loader2 className="w-8 h-8 text-blue-600 animate-spin" />
+        </div>
+      )}
+
       <div className="flex flex-col md:flex-row justify-between items-center bg-white dark:bg-gray-800 p-4 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 transition-colors duration-200 gap-4">
         <div className="relative w-full md:max-w-md">
           <Search className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
@@ -129,7 +206,7 @@ const Companies: React.FC = () => {
                 fileName="modelo_empresas"
             />
             <button 
-              onClick={() => { setEditingId(null); setFormData({ active: true } as any); setIsModalOpen(true); }} 
+              onClick={() => { setEditingId(null); setFormData({ active: true, type: VendorType.GENERAL } as any); setIsModalOpen(true); }} 
               className="w-full md:w-auto flex items-center justify-center bg-blue-600 text-white px-6 py-2.5 rounded-lg hover:bg-blue-700 text-sm font-bold shadow-lg shadow-blue-500/20 transition-all active:scale-95"
             >
               <Plus className="w-4 h-4 mr-2" /> Nova Empresa
@@ -151,7 +228,12 @@ const Companies: React.FC = () => {
             </thead>
             <tbody className="bg-white dark:bg-gray-800 divide-y divide-gray-200 dark:divide-gray-700">
               {filteredCompanies.length > 0 ? (
-                filteredCompanies.map((company) => (
+                filteredCompanies.map((company) => {
+                  const compCnpj = company.cnpj || (company as any).document;
+                  const contactName = company.contactName || (company as any).contact_name;
+                  const contactInfo = company.contactInfo || (company as any).contact_info;
+
+                  return (
                   <tr key={company.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors group">
                     <td className="px-6 py-4 whitespace-nowrap">
                         <div className="flex items-center">
@@ -160,15 +242,15 @@ const Companies: React.FC = () => {
                           </div>
                           <div>
                             <div className="text-sm font-bold text-gray-900 dark:text-white">{company.name}</div>
-                            {company.cnpj && <div className="text-[10px] font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">{company.cnpj}</div>}
+                            {compCnpj && <div className="text-[10px] font-medium text-gray-400 dark:text-gray-500 uppercase tracking-wider">{compCnpj}</div>}
                           </div>
                         </div>
                     </td>
-                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-500 dark:text-gray-400">{company.type}</td>
+                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-500 dark:text-gray-400">{company.type || 'Geral'}</td>
                     <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
                       <div className="flex flex-col">
-                        <span className="font-bold text-gray-900 dark:text-gray-200">{company.contactName}</span>
-                        <span className="text-xs opacity-70">{company.contactInfo}</span>
+                        <span className="font-bold text-gray-900 dark:text-gray-200">{contactName || 'Não informado'}</span>
+                        <span className="text-xs opacity-70">{contactInfo || '-'}</span>
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-center">
@@ -185,7 +267,7 @@ const Companies: React.FC = () => {
                       </div>
                     </td>
                   </tr>
-                ))
+                )})
               ) : (
                 <tr>
                   <td colSpan={5} className="px-6 py-24 text-center">
@@ -225,7 +307,7 @@ const Companies: React.FC = () => {
               </div>
               <div>
                 <label className="block text-xs font-bold text-gray-600 dark:text-gray-400 mb-2 uppercase tracking-widest">Segmento</label>
-                <select value={formData.type} onChange={e => setFormData({...formData, type: e.target.value as VendorType})} className="w-full border-gray-200 dark:border-gray-700 rounded-xl p-3 text-sm font-bold bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all appearance-none">
+                <select value={formData.type || VendorType.GENERAL} onChange={e => setFormData({...formData, type: e.target.value as VendorType})} className="w-full border-gray-200 dark:border-gray-700 rounded-xl p-3 text-sm font-bold bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-white outline-none focus:ring-2 focus:ring-blue-500 transition-all appearance-none">
                   {Object.values(VendorType).map(t => <option key={t} value={t}>{t}</option>)}
                 </select>
               </div>

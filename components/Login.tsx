@@ -1,7 +1,6 @@
-
 import React, { useState } from 'react';
 import { Wrench, Mail, Lock, AlertCircle, Loader2, ArrowLeft, ShieldCheck, KeyRound } from 'lucide-react';
-import { StorageService } from '../services/storage';
+import { ApiService } from '../services/api'; // Atualizado para o ApiService real
 import { User } from '../types';
 import { toast } from 'sonner';
 
@@ -26,65 +25,56 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
     setError('');
     setIsLoading(true);
 
-    setTimeout(() => {
-      const users = StorageService.getUsers();
-      const foundUser = users.find(u => u.email.toLowerCase() === email.toLowerCase());
-
-      if (foundUser) {
-        if (foundUser.password === password) {
-          if (foundUser.active) {
-            StorageService.login(foundUser);
-            onLogin(foundUser);
-          } else {
-            setError('Seu acesso está bloqueado. Contate um supervisor.');
-            setIsLoading(false);
-          }
-        } else {
-          setError('Senha incorreta.');
-          setIsLoading(false);
-        }
-      } else {
-        setError('E-mail não cadastrado no sistema.');
+    try {
+      const user = await ApiService.login(email, password);
+      
+      // Opcional: Se a API já bloqueia usuários inativos e retorna erro, 
+      // este if pode ser redundante, mas é uma boa dupla checagem no front.
+      if (!user.active) {
+        setError('Seu acesso está inativo. Contate um supervisor.');
         setIsLoading(false);
+        return;
       }
-    }, 1000);
+      
+      onLogin(user);
+    } catch (err: any) {
+      console.error('Erro no login:', err);
+      // Captura a mensagem de erro vinda da API (ex: "Senha incorreta") ou exibe um erro genérico
+      setError(err.response?.data?.error || 'Erro de conexão ou credenciais inválidas.');
+      setIsLoading(false);
+    }
   };
 
-  const handleSendCode = (e: React.FormEvent) => {
+  const handleSendCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setIsLoading(true);
 
-    setTimeout(() => {
-      const users = StorageService.getUsers();
-      const foundUser = users.find(u => u.email.toLowerCase() === email.toLowerCase());
-
-      if (foundUser) {
-        toast.info("Código de verificação enviado para o seu e-mail!");
-        setMode('verify-code');
-      } else {
-        setError('E-mail não encontrado na base de dados.');
-      }
+    try {
+      await ApiService.forgotPassword(email);
+      // Mantemos a mensagem de sucesso padrão por segurança (Anti-Enumeration)
+      toast.info("Se o e-mail existir, um código foi enviado!");
+      setMode('verify-code');
+    } catch (err: any) {
+      setError(err.response?.data?.error || 'Erro ao processar a solicitação.');
+    } finally {
       setIsLoading(false);
-    }, 1000);
+    }
   };
 
   const handleVerifyCode = (e: React.FormEvent) => {
     e.preventDefault();
     const code = verificationCode.join('');
     if (code.length === 6) {
-      // Dummy check for demo: any 6 digits work or we could hardcode one
-      setIsLoading(true);
-      setTimeout(() => {
-        setMode('reset-password');
-        setIsLoading(false);
-      }, 800);
+      // Como a validação final do código acontece na etapa de reset no backend,
+      // aqui nós apenas avançamos a interface para o usuário digitar a nova senha.
+      setMode('reset-password');
     } else {
-      setError('Por favor, insira o código de 6 dígitos.');
+      setError('Por favor, insira o código completo de 6 dígitos.');
     }
   };
 
-  const handleResetPassword = (e: React.FormEvent) => {
+  const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (newPassword !== confirmPassword) {
       return setError('As senhas não coincidem.');
@@ -94,18 +84,27 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
     }
 
     setIsLoading(true);
-    setTimeout(() => {
-      const users = StorageService.getUsers();
-      const foundUser = users.find(u => u.email.toLowerCase() === email.toLowerCase());
-      if (foundUser) {
-        StorageService.saveUser({ ...foundUser, password: newPassword });
-        toast.success("Senha redefinida com sucesso!");
-        setMode('login');
-      } else {
-        setError('Erro ao redefinir senha.');
+    try {
+      const code = verificationCode.join('');
+      await ApiService.resetPassword(email, code, newPassword);
+      
+      toast.success("Senha redefinida com sucesso!");
+      setMode('login');
+      setPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setVerificationCode(['', '', '', '', '', '']);
+    } catch (err: any) {
+      // Captura erros como "Código expirado" ou "Código inválido"
+      setError(err.response?.data?.error || 'Erro ao redefinir a senha. Tente novamente.');
+      
+      // Se o código for inválido, podemos voltar para a tela de digitar o código
+      if (err.response?.data?.error?.includes('Código')) {
+          setMode('verify-code');
       }
+    } finally {
       setIsLoading(false);
-    }, 1000);
+    }
   };
 
   const handleCodeChange = (index: number, value: string) => {
@@ -124,7 +123,10 @@ const Login: React.FC<LoginProps> = ({ onLogin }) => {
   const renderBackToLogin = () => (
     <button 
       type="button" 
-      onClick={() => setMode('login')} 
+      onClick={() => {
+        setMode('login');
+        setError('');
+      }} 
       className="flex items-center gap-2 text-sm font-bold text-gray-500 hover:text-blue-600 transition-colors mb-6"
     >
       <ArrowLeft size={16} /> Voltar para o Login

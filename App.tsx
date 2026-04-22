@@ -1,8 +1,7 @@
-
 import React, { useState, useEffect, useMemo } from 'react';
 import { LayoutDashboard, Users, Wrench, Calendar, ClipboardList, Package, Moon, Sun, FileBarChart, PieChart, DollarSign, CheckSquare, Tags, ShieldCheck, Menu, X, LogOut, UserPlus, Shield, Building2 } from 'lucide-react';
 import { DialogProvider } from './context/DialogContext';
-import { StorageService } from './services/storage';
+import { ApiService } from './services/api'; // Atualizado para a API Real
 import { User, ModuleId, Profile, SpecialPermission } from './types';
 import { Toaster } from 'sonner';
 import Dashboard from './components/Dashboard';
@@ -29,20 +28,23 @@ const AppContent: React.FC = () => {
   const [isDarkMode, setIsDarkMode] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
-  // Lógica de Agregação de Permissões de Múltiplos Perfis
+  // Lógica de Agregação de Permissões de Múltiplos Perfis com proteção para snake_case
   const effectivePermissions = useMemo(() => {
     if (!currentUser || profiles.length === 0) return null;
     
-    const userProfiles = profiles.filter(p => currentUser.profileIds.includes(p.id) && p.active);
+    // Proteção para o array de perfis do usuário (camelCase vs snake_case vs objetos populados)
+    const userProfileIds = currentUser.profileIds || (currentUser as any).profile_ids || (currentUser as any).profiles?.map((p: any) => p.id) || [];
+    
+    const userProfiles = profiles.filter(p => userProfileIds.includes(p.id) && p.active);
     
     const modules: Record<ModuleId, boolean> = {} as any;
     const specials: Record<SpecialPermission, boolean> = {} as any;
 
     userProfiles.forEach(p => {
-        Object.entries(p.permissions).forEach(([mod, val]) => {
+        Object.entries(p.permissions || {}).forEach(([mod, val]) => {
             if (val) modules[mod as ModuleId] = true;
         });
-        Object.entries(p.specialPermissions).forEach(([spec, val]) => {
+        Object.entries(p.specialPermissions || {}).forEach(([spec, val]) => {
             if (val) specials[spec as SpecialPermission] = true;
         });
     });
@@ -51,17 +53,31 @@ const AppContent: React.FC = () => {
   }, [currentUser, profiles]);
 
   useEffect(() => {
-    const user = StorageService.getCurrentUser();
-    const allProfiles = StorageService.getProfiles();
-    setProfiles(allProfiles);
-    
-    if (user) {
-      setCurrentUser(user);
-    }
+    const initializeApp = async () => {
+      // O getCurrentUser continua síncrono pois lê o token JWT do localStorage
+      const user = ApiService.getCurrentUser();
+      
+      if (user) {
+        setCurrentUser(user);
+        try {
+            // Busca os perfis de forma assíncrona do backend
+            const allProfiles = await ApiService.getProfiles();
+            const mappedProfiles = allProfiles.map((p: any) => ({
+                ...p,
+                specialPermissions: p.special_permissions || p.specialPermissions || {}
+            }));
+            setProfiles(mappedProfiles);
+        } catch (error) {
+            console.error("Erro ao carregar perfis na inicialização:", error);
+        }
+      }
 
-    const savedTheme = localStorage.getItem('theme');
-    if (savedTheme === 'dark') setIsDarkMode(true);
-    else if (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches) setIsDarkMode(true);
+      const savedTheme = localStorage.getItem('theme');
+      if (savedTheme === 'dark') setIsDarkMode(true);
+      else if (!savedTheme && window.matchMedia('(prefers-color-scheme: dark)').matches) setIsDarkMode(true);
+    };
+
+    initializeApp();
   }, []);
 
   const toggleTheme = () => {
@@ -71,7 +87,7 @@ const AppContent: React.FC = () => {
   };
 
   const handleLogout = () => {
-    StorageService.logout();
+    ApiService.logout(); // Atualizado para usar o ApiService
     setCurrentUser(null);
     setIsSidebarOpen(false);
   };
@@ -101,7 +117,7 @@ const AppContent: React.FC = () => {
       case 'users': return <UserManagement />;
       case 'profiles': return <ProfileManagement />;
       case 'units': return <Units />;
-      default: return <Dashboard isDark={isDarkMode} />;
+      default: return <Dashboard isDark={isDarkMode} currentUser={currentUser!} />;
     }
   };
 
@@ -127,7 +143,20 @@ const AppContent: React.FC = () => {
   };
 
   if (!currentUser) {
-    return <Login onLogin={(u) => { setCurrentUser(u); setProfiles(StorageService.getProfiles()); }} />;
+    return <Login onLogin={async (u) => { 
+        setCurrentUser(u); 
+        try {
+            // Ao logar, busca os perfis imediatamente
+            const allProfiles = await ApiService.getProfiles();
+            const mappedProfiles = allProfiles.map((p: any) => ({
+                ...p,
+                specialPermissions: p.special_permissions || p.specialPermissions || {}
+            }));
+            setProfiles(mappedProfiles);
+        } catch (error) {
+            console.error("Erro ao carregar perfis pós-login:", error);
+        }
+    }} />;
   }
 
   const NavItem = ({ id, label, icon: Icon }: { id: ModuleId, label: string, icon: any }) => {
